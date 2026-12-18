@@ -5,10 +5,56 @@ import Foundation
 import UIKit
 import Darwin
 
+/// One MediaRemote sample: what the system is playing and where.
+struct SystemNowPlayingSnapshot {
+    var title: String
+    var artist: String
+    var album: String
+    var duration: TimeInterval
+    var elapsedAtAnchor: TimeInterval
+    var rate: Double
+    var anchorTime: Date?
+    var deliveredAt: Date
+    var identity: String
+    var artwork: UIImage?
+
+    var isPlaying: Bool { rate > 0.01 }
+
+    /// Position at `date`, extrapolated from the system's capture timestamp.
+    func elapsed(at date: Date) -> TimeInterval {
+        let anchor = anchorTime ?? deliveredAt
+        let value = elapsedAtAnchor + rate * date.timeIntervalSince(anchor)
+        if duration > 0 { return min(max(0, value), duration) }
+        return max(0, value)
+    }
+}
+
+extension Track {
+    /// A synthetic track standing for the system's Now Playing item. It has no
+    /// platform song: Coda only displays it in the player and its lyrics.
+    init(systemTitle: String, artist: String, album: String, durationMS: Int, id: Int) {
+        self.id = id
+        self.name = systemTitle
+        self.platformSong = nil
+        self.artists = artist.isEmpty ? [] : [ArtistRef(id: 0, name: artist)]
+        self.album = AlbumRef(id: 0, name: album, picUrl: nil)
+        self.durationMS = durationMS
+        self.alias = []
+        self.transNames = []
+        self.fee = 0
+        self.mvID = 0
+        self.trackNo = 0
+        self.disc = nil
+        self.noCopyright = false
+        self.isCloud = false
+        self.embeddedPrivilege = nil
+    }
+}
+
 /// Reads the system's "Now Playing" information (for example the Spotify app
 /// playing in the background) through the private MediaRemote framework.
-/// It only reads metadata and playback position for the read-only system
-/// lyrics page; Coda's own playback is not involved.
+/// It only reads metadata and playback position for the player's mirrored
+/// system-playback mode; Coda's own audio playback is not involved.
 @MainActor
 final class SystemNowPlayingMonitor: ObservableObject {
     typealias GetNowPlayingInfoFn = @convention(c) (DispatchQueue, @escaping ([String: Any]) -> Void) -> Void
@@ -25,6 +71,10 @@ final class SystemNowPlayingMonitor: ObservableObject {
     @Published private(set) var anchorTime: Date?
     @Published private(set) var fetchedAt = Date()
     @Published private(set) var artwork: UIImage?
+    @Published private(set) var identity = ""
+
+    /// Called after every sample; nil when the system reports no Now Playing item.
+    var onUpdate: ((SystemNowPlayingSnapshot?) -> Void)?
 
     private var getNowPlayingInfo: GetNowPlayingInfoFn?
     private var timer: Timer?
@@ -32,7 +82,7 @@ final class SystemNowPlayingMonitor: ObservableObject {
     private var running = false
 
     var isPlaying: Bool { hasInfo && rate > 0.01 }
-    var trackKey: String { hasInfo ? "\(title)|\(artist)|\(Int(duration.rounded()))" : "" }
+    var trackKey: String { hasInfo ? "\(identity)|\(title)|\(artist)|\(Int(duration.rounded()))" : "" }
 
     init() { loadFramework() }
 
@@ -102,7 +152,9 @@ final class SystemNowPlayingMonitor: ObservableObject {
                 anchorTime = nil
                 artwork = nil
                 artworkKey = ""
+                identity = ""
             }
+            onUpdate?(nil)
             return
         }
         hasInfo = true
@@ -115,6 +167,16 @@ final class SystemNowPlayingMonitor: ObservableObject {
         anchorTime = Self.dateValue(info["kMRMediaRemoteNowPlayingInfoTimestamp"])
         fetchedAt = now
 
+        let contentIdentifier = info["kMRMediaRemoteNowPlayingInfoContentItemIdentifier"] as? String
+            ?? info["kMRMediaRemoteNowPlayingInfoExternalContentIdentifier"] as? String
+        if let contentIdentifier, !contentIdentifier.isEmpty {
+            identity = contentIdentifier
+        } else if let unique = info["kMRMediaRemoteNowPlayingInfoUniqueIdentifier"] {
+            identity = "uid:\(unique)"
+        } else {
+            identity = "\(title)|\(artist)|\(Int(duration.rounded()))"
+        }
+
         if let data = info["kMRMediaRemoteNowPlayingInfoArtworkData"] as? Data {
             let identifier = (info["kMRMediaRemoteNowPlayingInfoArtworkIdentifier"] as? String) ?? ""
             let key = identifier.isEmpty ? "\(data.count)" : identifier
@@ -126,6 +188,12 @@ final class SystemNowPlayingMonitor: ObservableObject {
             artworkKey = ""
             artwork = nil
         }
+
+        onUpdate?(SystemNowPlayingSnapshot(
+            title: title, artist: artist, album: album, duration: duration,
+            elapsedAtAnchor: elapsed, rate: rate, anchorTime: anchorTime, deliveredAt: now,
+            identity: identity, artwork: artwork
+        ))
     }
 
     private static func number(_ value: Any?) -> Double {
