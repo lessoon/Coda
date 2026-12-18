@@ -40,39 +40,43 @@ jobs:
           test -d "$APP"
           ls -la "$APP"
 
-      - name: Inject TrollStore entitlements with ldid
-        run: |
-          set -euo pipefail
-          brew install ldid
-          APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
-          ldid -Sios-syslyrics-entitlements.plist "$APP/CodaIOS"
-          echo "--- entitlements in binary after ldid ---"
-          ldid -e "$APP/CodaIOS" | head -60
-
-      - name: Package IPA
+      - name: Package IPA variants
         run: |
           set -euo pipefail
           APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
-          rm -rf "$RUNNER_TEMP/payload" Coda-SysLyrics.ipa
+          rm -rf "$RUNNER_TEMP/payload" "$RUNNER_TEMP/payload-ent" \
+            Coda-SysLyrics.ipa Coda-SysLyrics-Ent.ipa
+          # Normal sandboxed app: no injected entitlements (matches official releases).
           mkdir -p "$RUNNER_TEMP/payload/Payload"
           cp -R "$APP" "$RUNNER_TEMP/payload/Payload/"
           (cd "$RUNNER_TEMP/payload" && zip -qry "$GITHUB_WORKSPACE/Coda-SysLyrics.ipa" Payload)
-          ls -la Coda-SysLyrics.ipa
-          shasum -a 256 Coda-SysLyrics.ipa
+          # Opt-in diagnostic variant: the extra TrollStore entitlements used by the previous build.
+          cp -R "$APP" "$RUNNER_TEMP/CodaIOS-ent.app"
+          brew install ldid
+          ldid -Sios-syslyrics-entitlements.plist "$RUNNER_TEMP/CodaIOS-ent.app/CodaIOS"
+          echo "--- entitlements in diagnostic variant ---"
+          ldid -e "$RUNNER_TEMP/CodaIOS-ent.app/CodaIOS" | head -40
+          mkdir -p "$RUNNER_TEMP/payload-ent/Payload"
+          cp -R "$RUNNER_TEMP/CodaIOS-ent.app" "$RUNNER_TEMP/payload-ent/Payload/CodaIOS.app"
+          (cd "$RUNNER_TEMP/payload-ent" && zip -qry "$GITHUB_WORKSPACE/Coda-SysLyrics-Ent.ipa" Payload)
+          ls -la Coda-SysLyrics*.ipa
+          shasum -a 256 Coda-SysLyrics*.ipa
 
-      - name: Upload artifact
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Coda-SysLyrics-ipa
-          path: Coda-SysLyrics.ipa
+          path: |
+            Coda-SysLyrics.ipa
+            Coda-SysLyrics-Ent.ipa
 
-      - name: Publish latest release asset
+      - name: Publish latest release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
           TAG="syslyrics-latest"
           gh release delete "$TAG" --yes --cleanup-tag || true
-          gh release create "$TAG" Coda-SysLyrics.ipa \
+          gh release create "$TAG" Coda-SysLyrics.ipa Coda-SysLyrics-Ent.ipa \
             --title "Coda 系统播放歌词 (latest)" \
-            --notes "Coda iOS + 系统播放歌词（MediaRemote 只读）。Unsigned IPA for TrollStore. Built from commit ${{ github.sha }}."
+            --notes "Coda iOS + 系统播放歌词（MediaRemote 镜像，含播放控制与看门狗修复）。Coda-SysLyrics.ipa = normal sandboxed build (no injected entitlements), test this first. Coda-SysLyrics-Ent.ipa = previous extra-entitlements variant. Unsigned IPA for TrollStore. Built from commit ${{ github.sha }}."
