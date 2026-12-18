@@ -9,7 +9,6 @@ enum SettingsPage: Hashable {
     case shortcuts
     #endif
     case autoMix
-    case systemLyrics
     case customSources
     case plugins
     case storage
@@ -50,9 +49,6 @@ struct SettingsView: View {
                 SettingsPageLink(page: .general, title: "通用", systemImage: "gearshape")
                 #endif
                 AutoMixSettingsLink()
-                #if os(iOS)
-                SettingsPageLink(page: .systemLyrics, title: "系统播放歌词", systemImage: "music.note.list")
-                #endif
             }
 
             Section {
@@ -89,7 +85,6 @@ struct SettingsPageView: View {
         case .shortcuts: ShortcutSettingsView()
         #endif
         case .autoMix: AutoMixSettingsPage()
-        case .systemLyrics: SystemNowPlayingLyricsView()
         case .customSources: CustomSourcesSettingsPage()
         case .plugins: PluginsView()
         case .storage: StorageSettingsPage()
