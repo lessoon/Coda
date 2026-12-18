@@ -357,6 +357,9 @@ final class PlayerService: ObservableObject {
     private func beginSystemMirror(_ snapshot: SystemNowPlayingSnapshot) {
         systemSnapshot = snapshot
         isSystemPlayback = true
+        playbackStall = nil
+        stallRecoveries = nil
+        backgroundKeepAlive.update(needed: false)
         applySystemMirrorTrack(snapshot)
         isPlaying = snapshot.isPlaying
         isBuffering = false
@@ -474,6 +477,9 @@ final class PlayerService: ObservableObject {
         currentTrack = nil
         systemIdentity = ""
         isSystemPlayback = false
+        playbackStall = nil
+        stallRecoveries = nil
+        backgroundKeepAlive.update(needed: false)
         lyricsCursor.activeIndex = nil
         lyricsCursor.seekRevision &+= 1
     }
@@ -869,7 +875,11 @@ final class PlayerService: ObservableObject {
 
     func togglePlayPause() {
         #if os(iOS)
-        if isSystemPlayback { return }
+        if isSystemPlayback {
+            _ = SystemMediaRemote.send(2) // kMRTogglePlayPause
+            systemMonitor.refresh()
+            return
+        }
         #endif
         RunLog.info(.playback, isPlaying ? "点击暂停" : "点击播放 \(currentTrack.map(PlaybackDiagnostics.name) ?? "（无歌曲）")")
         if isLoadingQishuiFeed || fmLoadID != nil {
@@ -900,7 +910,11 @@ final class PlayerService: ObservableObject {
 
     func pause() {
         #if os(iOS)
-        if isSystemPlayback { return }
+        if isSystemPlayback {
+            _ = SystemMediaRemote.send(1) // kMRPause
+            systemMonitor.refresh()
+            return
+        }
         #endif
         if isPlaying { RunLog.info(.playback, "暂停 \(currentTrack?.id ?? 0) at=\(Int(progress))") }
         fmLoadID = nil
@@ -921,7 +935,11 @@ final class PlayerService: ObservableObject {
 
     func next() {
         #if os(iOS)
-        if isSystemPlayback { return }
+        if isSystemPlayback {
+            _ = SystemMediaRemote.send(4) // kMRNextTrack
+            systemMonitor.refresh()
+            return
+        }
         #endif
         RunLog.info(.playback, "下一首（当前 \(currentTrack?.id ?? 0)）")
         advanceToNext(userInitiated: true)
@@ -929,7 +947,11 @@ final class PlayerService: ObservableObject {
 
     func previous() {
         #if os(iOS)
-        if isSystemPlayback { return }
+        if isSystemPlayback {
+            _ = SystemMediaRemote.send(5) // kMRPreviousTrack
+            systemMonitor.refresh()
+            return
+        }
         #endif
         RunLog.info(.playback, "上一首（当前 \(currentTrack?.id ?? 0)）")
         guard let idx = PlaybackAdvancePlan.previousIndex(
@@ -994,7 +1016,17 @@ final class PlayerService: ObservableObject {
 
     func seek(to seconds: TimeInterval, completion: (@MainActor () -> Void)? = nil) {
         #if os(iOS)
-        if isSystemPlayback { return }
+        if isSystemPlayback {
+            guard seconds.isFinite else { return }
+            let target = min(max(0, seconds), duration > 0 ? duration : max(0, seconds))
+            SystemMediaRemote.setElapsedTime(target)
+            progress = target
+            updateLyricsCursor(at: target)
+            lyricsCursor.seekRevision &+= 1
+            systemMonitor.refresh()
+            completion?()
+            return
+        }
         #endif
         RunLog.info(.playback, "跳转 \(currentTrack?.id ?? 0) \(Int(progress))s → \(Int(seconds))s")
         guard seconds.isFinite else { return }
@@ -1427,6 +1459,13 @@ final class PlayerService: ObservableObject {
     }
 
     private func superviseSoundGap() {
+        #if os(iOS)
+        if isSystemPlayback {
+            backgroundKeepAlive.update(needed: false)
+            playbackStall = nil
+            return
+        }
+        #endif
         let waiting = isPlaying && currentTrack != nil && engine.state != .playing
         #if os(iOS)
         backgroundKeepAlive.update(needed: waiting && UIApplication.shared.applicationState != .active)
@@ -3280,7 +3319,8 @@ final class PlayerService: ObservableObject {
         // empty queue, or the next played track persists an empty list over
         // them and the Dock menu loses its history for good.
         recentContexts = Array((state.recentContexts ?? []).prefix(Self.recentContextsLimit))
-        if let session = state.session {
+        if let session = state.session, session.currentTrack.id >= 0,
+           !session.queue.contains(where: { $0.id < 0 }) {
             do {
                 try session.validate()
                 applyPlaybackSession(session)
