@@ -1,0 +1,78 @@
+name: Build Coda iOS system lyrics IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  APP_NAME: Coda
+  DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check Xcode
+        run: |
+          if [ ! -d "$DEVELOPER_DIR" ]; then
+            echo "Pinned Xcode missing, falling back to default"
+            echo "DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Build unsigned iOS app
+        run: |
+          set -euo pipefail
+          xcodebuild -workspace ios/CodaIOS.xcworkspace -scheme CodaIOS \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ios-dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            MARKETING_VERSION=0.1.7 CURRENT_PROJECT_VERSION=1 \
+            build
+          APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
+          test -d "$APP"
+          ls -la "$APP"
+
+      - name: Inject TrollStore entitlements with ldid
+        run: |
+          set -euo pipefail
+          brew install ldid
+          APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
+          ldid -Sios-syslyrics-entitlements.plist "$APP/CodaIOS"
+          echo "--- entitlements in binary after ldid ---"
+          ldid -e "$APP/CodaIOS" | head -60
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
+          rm -rf "$RUNNER_TEMP/payload" Coda-SysLyrics.ipa
+          mkdir -p "$RUNNER_TEMP/payload/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/payload/Payload/"
+          (cd "$RUNNER_TEMP/payload" && zip -qry "$GITHUB_WORKSPACE/Coda-SysLyrics.ipa" Payload)
+          ls -la Coda-SysLyrics.ipa
+          shasum -a 256 Coda-SysLyrics.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Coda-SysLyrics-ipa
+          path: Coda-SysLyrics.ipa
+
+      - name: Publish latest release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          TAG="syslyrics-latest"
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" Coda-SysLyrics.ipa \
+            --title "Coda 系统播放歌词 (latest)" \
+            --notes "Coda iOS + 系统播放歌词（MediaRemote 只读）。Unsigned IPA for TrollStore. Built from commit ${{ github.sha }}."
