@@ -449,6 +449,24 @@ final class PlayerService: ObservableObject {
         updateLyricsCursor(at: livePlaybackTime)
     }
 
+    /// Applies the expected play/pause state right away; the next MediaRemote
+    /// sample is authoritative and corrects it if the command did not land.
+    private func setMirroredPlaying(_ playing: Bool) {
+        let now = Date()
+        if var snapshot = systemSnapshot {
+            let elapsed = snapshot.elapsed(at: now)
+            snapshot.elapsedAtAnchor = elapsed
+            snapshot.anchorTime = now
+            snapshot.deliveredAt = now
+            snapshot.rate = playing ? (snapshot.rate > 0.01 ? snapshot.rate : 1) : 0
+            systemSnapshot = snapshot
+        }
+        if isPlaying != playing { isPlaying = playing }
+        progress = livePlaybackTime
+        updateLyricsCursor(at: progress)
+        if playing { startClockSampling() }
+    }
+
     private func sampleSystemClock() {
         guard isSystemPlayback, let snapshot = systemSnapshot else { return }
         let elapsed = snapshot.elapsed(at: Date())
@@ -876,7 +894,11 @@ final class PlayerService: ObservableObject {
     func togglePlayPause() {
         #if os(iOS)
         if isSystemPlayback {
-            _ = SystemMediaRemote.send(2) // kMRTogglePlayPause
+            let nextPlaying = !isPlaying
+            let sent = SystemMediaRemote.send(nextPlaying ? 0 : 1) // kMRPlay / kMRPause
+            let action = nextPlaying ? "播放" : "暂停"
+            RunLog.info(.playback, "系统镜像：" + action + "（发送=" + (sent ? "成功" : "失败") + "）")
+            if sent { setMirroredPlaying(nextPlaying) }
             systemMonitor.refresh()
             return
         }
@@ -911,7 +933,9 @@ final class PlayerService: ObservableObject {
     func pause() {
         #if os(iOS)
         if isSystemPlayback {
-            _ = SystemMediaRemote.send(1) // kMRPause
+            let sent = SystemMediaRemote.send(1) // kMRPause
+            RunLog.info(.playback, "系统镜像：暂停（发送=" + (sent ? "成功" : "失败") + "）")
+            if sent { setMirroredPlaying(false) }
             systemMonitor.refresh()
             return
         }
@@ -936,7 +960,8 @@ final class PlayerService: ObservableObject {
     func next() {
         #if os(iOS)
         if isSystemPlayback {
-            _ = SystemMediaRemote.send(4) // kMRNextTrack
+            let sent = SystemMediaRemote.send(4) // kMRNextTrack
+            RunLog.info(.playback, "系统镜像：下一首（发送=" + (sent ? "成功" : "失败") + "）")
             systemMonitor.refresh()
             return
         }
@@ -948,7 +973,8 @@ final class PlayerService: ObservableObject {
     func previous() {
         #if os(iOS)
         if isSystemPlayback {
-            _ = SystemMediaRemote.send(5) // kMRPreviousTrack
+            let sent = SystemMediaRemote.send(5) // kMRPreviousTrack
+            RunLog.info(.playback, "系统镜像：上一首（发送=" + (sent ? "成功" : "失败") + "）")
             systemMonitor.refresh()
             return
         }
@@ -1020,6 +1046,15 @@ final class PlayerService: ObservableObject {
             guard seconds.isFinite else { return }
             let target = min(max(0, seconds), duration > 0 ? duration : max(0, seconds))
             SystemMediaRemote.setElapsedTime(target)
+            RunLog.info(.playback, "系统镜像：跳转 " + String(Int(target)) + "s")
+            // Re-anchor the cached snapshot so the 30 Hz lyric clock keeps
+            // following the drag target until the next MediaRemote sample.
+            if var snapshot = systemSnapshot {
+                snapshot.elapsedAtAnchor = target
+                snapshot.anchorTime = Date()
+                snapshot.deliveredAt = Date()
+                systemSnapshot = snapshot
+            }
             progress = target
             updateLyricsCursor(at: target)
             lyricsCursor.seekRevision &+= 1
