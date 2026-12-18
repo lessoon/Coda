@@ -120,6 +120,9 @@ final class SystemNowPlayingMonitor: ObservableObject {
         timer = nil
     }
 
+    /// Asks for a fresh sample now (for example right after sending a command).
+    func refresh() { fetch() }
+
     /// Playback position at `date`, extrapolated from the system's own capture
     /// timestamp rather than from when our callback happened to run.
     func elapsed(at date: Date) -> TimeInterval {
@@ -216,6 +219,34 @@ final class SystemNowPlayingMonitor: ObservableObject {
         if let date = iso.date(from: text) { return date }
         iso.formatOptions = [.withInternetDateTime]
         return iso.date(from: text)
+    }
+}
+
+/// Sends transport commands to the system's Now Playing app (for example
+/// Spotify) so the player's mirrored controls keep working. MediaRemote's
+/// command API is private, like the info reader above.
+enum SystemMediaRemote {
+    private typealias SendCommandFn = @convention(c) (Int32, UnsafeMutableRawPointer?) -> Bool
+    private typealias SetElapsedTimeFn = @convention(c) (Double) -> Void
+
+    private static let handle: UnsafeMutableRawPointer? = dlopen(
+        "/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW)
+    private static let sendCommand: SendCommandFn? = {
+        guard let handle, let symbol = dlsym(handle, "MRMediaRemoteSendCommand") else { return nil }
+        return unsafeBitCast(symbol, to: SendCommandFn.self)
+    }()
+    private static let setElapsed: SetElapsedTimeFn? = {
+        guard let handle, let symbol = dlsym(handle, "MRMediaRemoteSetElapsedTime") else { return nil }
+        return unsafeBitCast(symbol, to: SetElapsedTimeFn.self)
+    }()
+
+    @discardableResult
+    static func send(_ command: Int32) -> Bool {
+        sendCommand?(command, nil) ?? false
+    }
+
+    static func setElapsedTime(_ seconds: TimeInterval) {
+        setElapsed?(max(0, seconds))
     }
 }
 #endif
